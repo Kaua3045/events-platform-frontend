@@ -1,7 +1,7 @@
 import { defineEventHandler, readBody, setCookie } from "h3";
 import type { H3Event, EventHandlerRequest } from "h3";
 import { useApi } from "../utils/useApi";
-import { generateCodeChallenge, generateRandomString } from "../utils/pkce";
+import { generateCodeChallenge, generateCodeVerifier } from "../utils/pkce";
 import type { AuthSession } from "../types/auth-session";
 import { createAuthenticationToken } from "../usecases/create-authentication-token";
 import { createAuthenticateCode } from "../usecases/create-authenticate-code";
@@ -22,16 +22,80 @@ export default defineEventHandler(async (event) => {
   logger.debug("Registering user or organization", body);
 
   if (body.isOrganizer) {
-    logger.debug(`Registering organization ${body}`);
+    logger.debug(`Registering organization ${JSON.stringify(body)}`);
     const response = await createOrganization(event, body);
 
     if (response.status === "error") {
-      logger.warn(`Organization registration error ${response}`);
+      logger.warn(
+        `Organization registration error ${response.message} - ${response.errors}`
+      );
       return response;
     }
 
+    const codeVerifier = generateCodeVerifier();
+    const challenge = await generateCodeChallenge(codeVerifier);
+
+    logger.debug(
+      `Creating auth code with code challenge ${challenge}`,
+      challenge
+    );
+    const authCodeResponse = await createAuthenticateCode(
+      event,
+      body,
+      challenge
+    );
+
+    if (authCodeResponse.status === "error") {
+      logger.warn(
+        `Error on creating auth code ${authCodeResponse.message} - ${authCodeResponse.errors}`
+      );
+      return authCodeResponse;
+    }
+
+    const authCode = authCodeResponse.data.code;
+
+    logger.debug(`Creating auth token with auth code ${authCode}`);
+    const authReponse = await createAuthenticationToken(authCode, codeVerifier);
+
+    if (authReponse.status === "error") {
+      logger.warn(
+        `Error on creating auth token ${authReponse.message} - ${authReponse.errors}`
+      );
+      return authReponse;
+    }
+
+    const id = crypto.randomUUID();
+    const config = useRuntimeConfig();
+    const refreshTokenExpires = config.refreshTokenExpires;
+
+    const authToken = {
+      id: id,
+      accessToken: authReponse.data.access_token,
+      refreshToken: authReponse.data.refresh_token,
+      expiresAt: authReponse.data.expires_in,
+      tokenType: authReponse.data.token_type,
+      sessionType: "user",
+    } as AuthSession;
+
+    setCookie(event, "sessionId", id, {
+      httpOnly: true,
+      secure: true,
+      path: "/",
+      sameSite: "strict",
+      maxAge: parseInt(refreshTokenExpires),
+    });
+
+    await redis.set(
+      `session:${id}`,
+      JSON.stringify(authToken),
+      "EX",
+      parseInt(refreshTokenExpires, 10)
+    );
+
     logger.info(
-      `Organization, owner user created and authenticated ${response.data}`
+      `Organization, owner user created and authenticated ${JSON.stringify(
+        response.data
+      )}`
     );
     return response;
   }
@@ -40,11 +104,13 @@ export default defineEventHandler(async (event) => {
   const response = await createUser(event, body);
 
   if (response.status === "error") {
-    logger.warn(`User registration error ${response}`);
+    logger.warn(
+      `User registration error ${response.message} - ${response.errors}`
+    );
     return response;
   }
 
-  const codeVerifier = generateRandomString();
+  const codeVerifier = generateCodeVerifier();
   const challenge = await generateCodeChallenge(codeVerifier);
 
   logger.debug(
@@ -54,7 +120,9 @@ export default defineEventHandler(async (event) => {
   const authCodeResponse = await createAuthenticateCode(event, body, challenge);
 
   if (authCodeResponse.status === "error") {
-    logger.warn(`Error on creating auth code ${authCodeResponse}`);
+    logger.warn(
+      `Error on creating auth code ${authCodeResponse.message} - ${authCodeResponse.errors}`
+    );
     return authCodeResponse;
   }
 
@@ -64,7 +132,9 @@ export default defineEventHandler(async (event) => {
   const authReponse = await createAuthenticationToken(authCode, codeVerifier);
 
   if (authReponse.status === "error") {
-    logger.warn(`Error on creating auth token ${authReponse}`, authReponse);
+    logger.warn(
+      `Error on creating auth token ${authReponse.message} - ${authReponse.errors}`
+    );
     return authReponse;
   }
 
@@ -111,6 +181,7 @@ async function createOrganization(
     {
       headers: {
         Authorization: `Bearer ${event.context.authSession.frontendSession?.accessToken}`,
+        "x-idempotency-key": event.headers.get("x-idempotency-key") || "",
       },
       body: {
         first_name: body.firstName,
@@ -118,7 +189,7 @@ async function createOrganization(
         email: body.email,
         password: body.password,
         organization_name: body.organizationName,
-        organization_description: body.organizationDescription,
+        description: body.organizationDescription,
       },
     }
   );
@@ -130,6 +201,7 @@ async function createUser(event: H3Event<EventHandlerRequest>, body: any) {
   const response = await useApi<RegisterUserResponse>("/v1/users", "POST", {
     headers: {
       Authorization: `Bearer ${event.context.authSession.frontendSession?.accessToken}`,
+      "x-idempotency-key": event.headers.get("x-idempotency-key") || "",
     },
     body: {
       first_name: body.firstName,

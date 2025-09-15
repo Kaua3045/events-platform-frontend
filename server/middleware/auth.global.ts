@@ -13,7 +13,7 @@ export default defineEventHandler(async (event) => {
     return;
   }
 
-  logger.info("Auth middleware", event.context.authSession);
+  logger.info("Auth middleware", JSON.stringify(event.context.authSession));
 
   const config = useRuntimeConfig();
   const refreshTokenExpires = config.refreshTokenExpires;
@@ -27,6 +27,44 @@ export default defineEventHandler(async (event) => {
   if (sessionRaw) {
     logger.debug(`Session founded for value ${sessionId}`);
     const session = JSON.parse(sessionRaw); // TODO check is expired and refresh
+    const expiryDate = new Date(session.expiresAt);
+    expiryDate.setSeconds(expiryDate.getSeconds() - 30); // Buffer (-30 seconds)
+    const now = new Date();
+
+    if (now >= expiryDate) {
+      logger.debug("Session expired, refreshing");
+      const authRefreshTokenResponse = await createRefreshToken(session);
+      if (authRefreshTokenResponse.status === "error") {
+        logger.error(
+          `Session refresh returned error ${authRefreshTokenResponse.message} - ${authRefreshTokenResponse.errors}`
+        );
+        throw createError({
+          statusCode: 401,
+          statusMessage: "Unauthorized",
+        });
+      }
+
+      const sessionRefreshed = {
+        id: sessionId,
+        accessToken: authRefreshTokenResponse.data.access_token,
+        refreshToken: authRefreshTokenResponse.data.refresh_token,
+        expiresAt: authRefreshTokenResponse.data.expires_in,
+      } as AuthSessionType;
+
+      await redis.set(
+        `session:${sessionId}`,
+        JSON.stringify(sessionRefreshed),
+        "EX",
+        parseInt(refreshTokenExpires, 10)
+      );
+
+      event.context.authSession.userSession = sessionRefreshed;
+      logger.info(
+        `Session user refreshed and now expires at ${sessionRefreshed.expiresAt}`
+      );
+      return;
+    }
+
     event.context.authSession.userSession = session;
     logger.info(`Session loaded for value ${sessionId}`);
     return;
@@ -57,7 +95,7 @@ export default defineEventHandler(async (event) => {
 
       if (authRefreshTokenResponse.status === "error") {
         logger.error(
-          `Session for frontend refresh returned error ${authRefreshTokenResponse}`
+          `Session for frontend refresh returned error ${authRefreshTokenResponse.message} - ${authRefreshTokenResponse.errors}`
         );
         throw createError({
           statusCode: 401,
@@ -116,7 +154,7 @@ export default defineEventHandler(async (event) => {
 
   if (authenticateFrontendResponse.status === "error") {
     logger.debug(
-      `Session for frontend creating returned error ${authenticateFrontendResponse}`
+      `Session for frontend creating returned error ${authenticateFrontendResponse.message} - ${authenticateFrontendResponse.errors}`
     );
     throw createError({
       statusCode: 401,

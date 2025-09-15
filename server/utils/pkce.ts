@@ -1,12 +1,10 @@
-export function generateRandomString(length: number = 32) {
-  const charset =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
-  let random = "";
-  const randomValues = crypto.getRandomValues(new Uint8Array(length));
-  for (let i = 0; i < length; i++) {
-    random += charset[randomValues[i] % charset.length];
-  }
-  return random;
+import { v4 as uuidv4 } from "uuid";
+
+export function generateCodeVerifier() {
+  const randomBytes = new Uint8Array(64);
+  crypto.getRandomValues(randomBytes);
+  const base64Random = base64UrlEncode(randomBytes.buffer);
+  return uuidv4().replace(/-/g, "") + base64Random; // prefixo uuid sem "-"
 }
 
 export async function generateCodeChallenge(codeVerifier: string) {
