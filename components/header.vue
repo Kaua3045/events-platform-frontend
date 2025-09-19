@@ -75,5 +75,7 @@ const linksAuthenticated = [
   { to: "/", label: "Home" },
   { to: "/events", label: "Eventos" },
   { to: "/profile", label: "Perfil" },
+  { to: "/my-purchases", label: "Minhas compras" },
+  { to: "/cart", label: "Meu carrinho" },
 ];
 </script>

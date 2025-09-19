@@ -10,45 +10,56 @@ export const useAuth = () => {
   const isLoading = ref(true);
 
   const fetchUser = async () => {
+    isLoading.value = true;
     try {
       const response = await useApi<User>("/api/auth/me", "GET", {}, true);
 
       if (response.status === "error") {
         user.value = null;
-        return;
-      }
-
-      const responseOrganizationMember = await useApi<UserOrganizationMember>(
-        `/api/organizations/member/${response.data.id}`,
-        "GET",
-        {},
-        true
-      );
-
-      if (
-        responseOrganizationMember.status === "error" &&
-        responseOrganizationMember.message.includes("not found")
-      ) {
         userOrganizationMember.value = null;
-        user.value = response.data;
         isLoading.value = false;
         return;
       }
 
-      if (responseOrganizationMember.status === "error") {
-        userOrganizationMember.value = null;
-        user.value = null;
-        return;
-      }
-
-      userOrganizationMember.value = responseOrganizationMember.data;
       user.value = response.data;
-      isLoading.value = false;
+
+      try {
+        const responseOrganizationMember = await useApi<UserOrganizationMember>(
+          `/api/organizations/member/${response.data.id}`,
+          "GET",
+          {},
+          true
+        );
+
+        if (responseOrganizationMember.status === "error") {
+          // se for 'not found', apenas não tem org, sem afetar o user
+          // TODO verificar isso
+          console.log(responseOrganizationMember);
+          if (responseOrganizationMember.message.includes("not found")) {
+            userOrganizationMember.value = null;
+          } else {
+            console.error(
+              "Error fetching organization member:",
+              responseOrganizationMember.message
+            );
+            userOrganizationMember.value = null;
+          }
+        } else {
+          userOrganizationMember.value = responseOrganizationMember.data;
+        }
+      } catch (orgError) {
+        console.error(
+          "Unexpected error fetching organization member:",
+          orgError
+        );
+        userOrganizationMember.value = null;
+      }
     } catch (error) {
-      // TODO send error to sentry example
       console.error("Error fetching user:", error);
       user.value = null;
       userOrganizationMember.value = null;
+    } finally {
+      isLoading.value = false;
     }
   };
 
